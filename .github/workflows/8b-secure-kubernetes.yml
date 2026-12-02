@@ -1,79 +1,61 @@
+
 name: 8B - Secure Kubernetes Deployment
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - "Dockerfile"
-      - "index.html"
-      - "student-grade/**"
-      - ".github/workflows/8b-secure-kubernetes.yml"
-
-permissions:
-  contents: read
 
 jobs:
-  build-push-deploy:
-    # The runner must be able to reach the Kubernetes API server.
-    # A GitHub-hosted runner cannot normally reach a Minikube cluster
-    # running only on your own computer.
-    runs-on: ubuntu-latest
+  deploy:
+    runs-on: self-hosted
 
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
+    - name: Checkout Code
+      uses: actions/checkout@v4
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+    - name: Docker Login
+      uses: docker/login-action@v3
+      with:
+        username: ${{ secrets.DOCKER_USERNAME }}
+        password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.Rasagna }}
-          password: ${{ secrets.Rasagna@29 }}
+    - name: Build and Push Image
+      run: |
+        docker build -t ${{ secrets.DOCKER_USERNAME }}/myapp:${{ github.sha }} .
+        docker push ${{ secrets.DOCKER_USERNAME }}/myapp:${{ github.sha }}
 
-      - name: Build and push image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: ${{ secrets.DOCKER_USERNAME }}/myapp:${{ github.sha }}
+    - name: Configure Kubernetes
+      env:
+        KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+      run: |
+        mkdir -p ~/.kube
+        echo "$KUBECONFIG_B64" | base64 -d > ~/.kube/config
+        chmod 600 ~/.kube/config
 
-      - name: Configure kubeconfig
-        shell: bash
-        env:
-          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
-        run: |
-          mkdir -p "$HOME/.kube"
-          printf '%s' "$KUBECONFIG_B64" | base64 --decode > "$HOME/.kube/config"
-          chmod 600 "$HOME/.kube/config"
+    - name: Setup Helm
+      uses: azure/setup-helm@v4
 
-      - name: Set up Helm
-        uses: azure/setup-helm@v4
+    - name: Create Registry Secret
+      env:
+        USERNAME: ${{ secrets.DOCKER_USERNAME }}
+        PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+      run: |
+        kubectl create secret docker-registry regcred \
+          --docker-server=https://index.docker.io/v1/ \
+          --docker-username="$USERNAME" \
+          --docker-password="$PASSWORD" \
+          --dry-run=client -o yaml | kubectl apply -f -
 
-      - name: Create or update private registry pull secret
-        shell: bash
-        env:
-          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
-          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
-        run: |
-          kubectl create secret docker-registry regcred \
-            --docker-server=https://index.docker.io/v1/ \
-            --docker-username="$DOCKER_USERNAME" \
-            --docker-password="$DOCKER_PASSWORD" \
-            --dry-run=client -o yaml | kubectl apply -f -
+    - name: Deploy using Helm
+      run: |
+        helm upgrade --install student-grade ./student-grade \
+          --set-string image.repository=${{ secrets.DOCKER_USERNAME }}/myapp \
+          --set-string image.tag=${{ github.sha }} \
+          --wait --timeout 5m
 
-      - name: Deploy with Helm
-        run: |
-          helm upgrade --install student-grade ./student-grade \
-            --set-string image.repository=${{ secrets.DOCKER_USERNAME }}/myapp \
-            --set-string image.tag=${{ github.sha }} \
-            --wait --timeout 5m
-
-      - name: Verify deployment
-        run: |
-          kubectl rollout status deployment/student-grade --timeout=5m
-          kubectl get pods
-          kubectl get services
-          helm status student-grade
+    - name: Verify Deployment
+      run: |
+        kubectl get pods
+        kubectl get services
+        helm status student-grade
