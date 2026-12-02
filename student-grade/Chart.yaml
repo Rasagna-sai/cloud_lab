@@ -1,0 +1,6 @@
+apiVersion: v2
+name: student-grade
+description: A simple NGINX app chart for the Cloud Lab secure CI/CD exercise
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
